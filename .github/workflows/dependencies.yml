@@ -1,0 +1,47 @@
+name: Dependency Management
+
+on:
+  push:
+    branches:
+      - main
+      - inputValidation
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Create virtual environment
+        run: python -m venv schematests
+
+      - name: Install dependencies into schematests
+        run: |
+          . schematests/bin/activate
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify installed packages
+        run: |
+          . schematests/bin/activate
+          pip check
+
+      - name: Smoke test imports
+        run: |
+          . schematests/bin/activate
+          python - <<'PY'
+          import importlib
+          for module in ["pydantic", "fastmcp", "requests", "mcp"]:
+              importlib.import_module(module)
+          print("Dependency smoke test passed")
+          PY
