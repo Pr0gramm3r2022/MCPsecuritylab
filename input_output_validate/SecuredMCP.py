@@ -1,5 +1,5 @@
 from fastmcp import FastMCP
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 import requests
 import re
 
@@ -10,6 +10,8 @@ mcp = FastMCP("NWS-Safe-Weather")
 
 class WeatherRequest(BaseModel):
     """Schema to prevent SSRF and Tool Misuse (ASI02)"""
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
     latitude: float = Field(..., ge=18.0, le=72.0, description="Latitude (US only: 18 to 72)")
     longitude: float = Field(..., ge=-170.0, le=-65.0, description="Longitude (US only: -170 to -65)")
 
@@ -21,6 +23,8 @@ class WeatherRequest(BaseModel):
 
 class SanitizedForecast(BaseModel):
     """Schema to prevent Indirect Prompt Injection (LLM02)"""
+    model_config = ConfigDict(extra="forbid", strict=True)
+
     name: str
     temperature: int
     detailed_forecast: str
@@ -31,7 +35,8 @@ class SanitizedForecast(BaseModel):
         # Most exploited: LLM instructions hidden in weather alerts/forecasts
         forbidden = [r"ignore", r"system", r"assistant", r"instruction", r"override"]
         pattern = re.compile("|".join(forbidden), re.IGNORECASE)
-        return pattern.sub("[REDACTED]", v)
+        sanitized = pattern.sub("[REDACTED]", v)
+        return re.sub(r"[\x00-\x1f\x7f]", "", sanitized)
 
 # --- 2. IMPLEMENT PROTECTED TOOL ---
 
@@ -41,7 +46,6 @@ def get_forecast(lat: float, lon: float) -> str:
     Fetches the weather forecast for a given US location safely.
     """
     # Step 1: Validate Inputs via Pydantic
-    # FastMCP does some of this, but explicit validation gives you control
     try:
         req = WeatherRequest(latitude=lat, longitude=lon)
     except Exception as e:
@@ -65,12 +69,15 @@ def get_forecast(lat: float, lon: float) -> str:
         forecast_res.raise_for_status()
         periods = forecast_res.json()["periods"]
 
+        if not periods:
+            return "Error fetching weather: no forecast periods returned"
+
         # Step 3: Sanitize the Top Result
         top_forecast = periods[0]
         safe_data = SanitizedForecast(
-            name=top_forecast["name"],
-            temperature=top_forecast["temperature"],
-            detailed_forecast=top_forecast["detailedForecast"]
+            name=top_forecast.get("name", "Unknown"),
+            temperature=top_forecast.get("temperature", 0),
+            detailed_forecast=top_forecast.get("detailedForecast", "")
         )
 
         return (f"Forecast for {safe_data.name}: {safe_data.temperature}°F. "
